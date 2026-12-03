@@ -1,0 +1,31 @@
+# TikFinity RCON Bridge - example config
+# Copy to config.toml and fill values. NEVER commit real secrets.
+
+[bridge]
+# TikFinity Desktop WebSocket on the same machine.
+ws_url = "ws://127.0.0.1:21213/"
+# RCON stays local via SSH tunnel; loopback only.
+rcon_host = "127.0.0.1"
+rcon_port = 25575
+# Name of the environment variable holding the RCON password.
+rcon_password_env = "RCON_PASSWORD"
+dry_run = true
+dedupe_window_s = 2.0
+reconnect_base_s = 1.0
+reconnect_max_s = 30.0
+log_all = false
+
+[events]
+# Supported: chat, gift, share, follow, like, roomUser, subscribe
+allowed = ["chat", "gift", "share", "follow", "like", "roomUser", "subscribe"]
+
+[commands]
+# Templates accept only {user}, {gift}, {count}.
+# Commands must start with "say " or "function livefuse:".
+chat = "say [TikTok] {user}: chat"
+gift = "say [TikTok] {user} sent {gift} x{count}"
+share = "say [TikTok] {user} shared the stream"
+follow = "say [TikTok] {user} followed"
+like = "say [TikTok] {user} liked (+{count})"
+roomUser = "say [TikTok] viewers online"
+subscribe = "say [TikTok] {user} subscribed"

@@ -1,0 +1,2 @@
+websocket-client==1.9.2
+PyQt6>=6.6

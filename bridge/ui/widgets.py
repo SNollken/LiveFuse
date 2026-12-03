@@ -1,0 +1,109 @@
+"""Reusable UI widgets."""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+
+class Card(QFrame):
+    def __init__(self, title: str = "", subtitle: str = "", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("Card")
+        self.setProperty("card", True)
+        self.v = QVBoxLayout(self)
+        self.v.setContentsMargins(16, 14, 16, 14)
+        self.v.setSpacing(10)
+        head = QVBoxLayout()
+        head.setSpacing(2)
+        self.title_label = QLabel(title)
+        self.title_label.setProperty("h2", True)
+        self.title_label.setVisible(bool(title))
+        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label.setProperty("muted", True)
+        self.subtitle_label.setVisible(bool(subtitle))
+        head.addWidget(self.title_label)
+        head.addWidget(self.subtitle_label)
+        self.v.addLayout(head)
+
+    def set_title(self, title: str) -> None:
+        self.title_label.setText(title)
+        self.title_label.setVisible(bool(title))
+
+    def set_subtitle(self, subtitle: str) -> None:
+        self.subtitle_label.setText(subtitle)
+        self.subtitle_label.setVisible(bool(subtitle))
+
+
+class StatusPill(QLabel):
+    def __init__(self, text: str = "unknown", ok: bool | None = None, parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setObjectName("StatusPill")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_state(text, ok)
+
+    def set_state(self, text: str, ok: bool | None = None) -> None:
+        self.setText(text)
+        if ok is True:
+            color = "#43b581"
+        elif ok is False:
+            color = "#ed5d74"
+        else:
+            color = "#919191"
+        self.setStyleSheet(
+            f"#StatusPill {{ color: {color}; border-color: {color}; background: #212121; }}"
+        )
+
+
+def make_nav_button(text: str, key: str) -> QPushButton:
+    btn = QPushButton(text)
+    btn.setProperty("nav", True)
+    btn.setCheckable(True)
+    btn.setObjectName(f"nav_{key}")
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    return btn
+
+
+def hline() -> QFrame:
+    line = QFrame()
+    line.setFrameShape(QFrame.Shape.HLine)
+    line.setStyleSheet("color: #303030;")
+    return line
+
+
+def labeled_row(label: str, widget: QWidget) -> QWidget:
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lab = QLabel(label)
+    lab.setProperty("muted", True)
+    lay.addWidget(lab)
+    lay.addStretch(1)
+    lay.addWidget(widget)
+    return w
+
+
+class PresetCard(QFrame):
+    def __init__(self, preset: dict, on_add, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("PresetCard")
+        self.setProperty("card", True)
+        self.preset = preset
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(6)
+        cat = QLabel(str(preset.get("category", "Preset")))
+        cat.setProperty("muted", True)
+        title = QLabel(str(preset.get("title", "Preset")))
+        title.setProperty("h2", True)
+        desc = QLabel(str(preset.get("description", "")))
+        desc.setWordWrap(True)
+        desc.setProperty("muted", True)
+        btn = QPushButton("+ Adicionar")
+        btn.setProperty("variant", "ghost")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(lambda: on_add(preset))
+        lay.addWidget(cat)
+        lay.addWidget(title)
+        lay.addWidget(desc, 1)
+        lay.addWidget(btn, alignment=Qt.AlignmentFlag.AlignLeft)
