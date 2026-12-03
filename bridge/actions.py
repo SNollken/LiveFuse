@@ -8,7 +8,9 @@ from typing import Any, Mapping
 _ALLOWED_PLACEHOLDERS = {"user", "gift", "count"}
 _PLACEHOLDER_RE = re.compile(r"\{([^}]*)\}")
 _SANITIZE_RE = re.compile(r"[^A-Za-z0-9_ -]+")
-_ALLOWED_PREFIXES = ("say ", "function livefuse:")
+_ACTION_REF_RE = re.compile(r"^[A-Za-z0-9_]+$")
+_FUNCTION_TEMPLATE_RE = re.compile(r"^function livefuse:[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*$")
+_SAY_TEMPLATE_RE = re.compile(r"^say [^\n\r\x00]*$")
 
 
 class ActionError(ValueError):
@@ -49,18 +51,28 @@ def sanitize_token(value: object, max_len: int = 32) -> str:
 
 def _reject_control_chars(text: str, label: str) -> None:
     for ch in text:
-        if ch in {"\n", "\r", "\x00"} or ord(ch) < 32:
+        o = ord(ch)
+        if o < 32 or o == 127:
             raise ActionError(f"{label} contains control character")
 
 
 def _validate_template(template: str) -> None:
+    if not isinstance(template, str):
+        raise ActionError("template must be str")
     _reject_control_chars(template, "template")
     found = set(_PLACEHOLDER_RE.findall(template))
     unknown = found - _ALLOWED_PLACEHOLDERS
     if unknown:
         raise ActionError(f"unsupported placeholder: {sorted(unknown)!r}")
-    if not template.startswith(_ALLOWED_PREFIXES):
-        raise ActionError("template prefix not allowed")
+    if template.startswith("function livefuse:"):
+        if not _FUNCTION_TEMPLATE_RE.fullmatch(template):
+            raise ActionError("template prefix not allowed")
+        return
+    if template.startswith("say "):
+        if not _SAY_TEMPLATE_RE.fullmatch(template):
+            raise ActionError("template prefix not allowed")
+        return
+    raise ActionError("template prefix not allowed")
 
 
 def _placeholder_value(name: str, event: LiveEvent) -> str:
@@ -88,15 +100,32 @@ def build_catalog() -> dict[str, ActionDef]:
 
 CATALOG: dict[str, ActionDef] = build_catalog()
 
+# Compat aliases: legacy preset refs -> safe catalog refs. No free command.
+ACTION_ALIASES: dict[str, str] = {
+    "colheita_random": "reward_random",
+    "colheita_boa": "reward_good",
+    "colheita_ruim": "reward_bad",
+}
+
+
+def resolve_action_ref(ref: str) -> str:
+    return ACTION_ALIASES.get(ref, ref)
+
 
 def get_action(ref: str, catalog: Mapping[str, ActionDef] | None = None) -> ActionDef:
     cat = CATALOG if catalog is None else catalog
+    if not isinstance(ref, str) or not _ACTION_REF_RE.fullmatch(ref):
+        raise ActionError(f"unknown action_ref: {ref!r}")
+    resolved = resolve_action_ref(ref)
     try:
-        action = cat[ref]
+        action = cat[resolved]
     except KeyError as exc:
         raise ActionError(f"unknown action_ref: {ref!r}") from exc
     if not isinstance(action, ActionDef):
         raise ActionError("invalid action definition")
+    if action.ref != resolved:
+        raise ActionError("invalid action definition")
+    _validate_template(action.template)
     return action
 
 
@@ -120,6 +149,12 @@ def render_action(
 
     command = _PLACEHOLDER_RE.sub(_replace, action.template)
     _reject_control_chars(command, "rendered command")
-    if not command.startswith(_ALLOWED_PREFIXES):
+    if action.template.startswith("function livefuse:"):
+        if not _FUNCTION_TEMPLATE_RE.fullmatch(command):
+            raise ActionError("command prefix not allowed")
+    elif action.template.startswith("say "):
+        if not command.startswith("say "):
+            raise ActionError("command prefix not allowed")
+    else:
         raise ActionError("command prefix not allowed")
     return RenderedAction(ref=action.ref, command=command)

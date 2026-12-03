@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 
 from .pages import ConfigPage, ConnectionPage, LogsPage, RulesPage
 from .theme import APP_NAME, build_qss
-from .widgets import make_nav_button
+from .widgets import StatusPill, make_nav_button
 
 
 class MainWindow(QMainWindow):
@@ -134,8 +134,7 @@ class MainWindow(QMainWindow):
         title_box.addWidget(self.page_subtitle)
         top_l.addLayout(title_box)
         top_l.addStretch(1)
-        self.status_label = QLabel("pronto")
-        self.status_label.setProperty("muted", True)
+        self.status_label = StatusPill("pronto", state="info")
         top_l.addWidget(self.status_label)
         content_l.addWidget(self.topbar)
 
@@ -168,7 +167,7 @@ class MainWindow(QMainWindow):
         refresh = getattr(page, "refresh", None)
         if callable(refresh):
             refresh()
-        self.status_label.setText(f"página: {key}")
+        self.status_label.set_state(f"página: {key}", state="info")
 
     def current_page_key(self) -> str:
         idx = self.stack.currentIndex()

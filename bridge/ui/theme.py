@@ -15,9 +15,31 @@ TOKENS = {
     "success": "#43b581",
     "warn": "#f0b232",
     "danger": "#ed5d74",
+    "info": "#5aa9e6",
+    "muted": "#919191",
     "radius": "10px",
     "radius_lg": "18px",
     "radius_sm": "6px",
+}
+
+STATE_COLORS = {
+    "ok": TOKENS["success"],
+    "success": TOKENS["success"],
+    "active": TOKENS["success"],
+    "on": TOKENS["success"],
+    "warn": TOKENS["warn"],
+    "warning": TOKENS["warn"],
+    "simulated": TOKENS["warn"],
+    "pending": TOKENS["warn"],
+    "error": TOKENS["danger"],
+    "danger": TOKENS["danger"],
+    "off": TOKENS["danger"],
+    "failed": TOKENS["danger"],
+    "uncertain": "#ff8c42",
+    "info": TOKENS["info"],
+    "neutral": TOKENS["muted"],
+    "muted": TOKENS["muted"],
+    "unknown": TOKENS["muted"],
 }
 
 APP_NAME = "LiveFuse"
@@ -169,8 +191,47 @@ def build_qss(t: dict[str, str] | None = None) -> str:
     #StatusPill {{
         border-radius: 10px;
         padding: 4px 10px;
-        font-weight: 600;
+        font-weight: 700;
+        font-size: 11px;
+        letter-spacing: 0.2px;
         background: {t["surface"]};
         border: 1px solid {t["border_subtle"]};
+    }}
+    QLabel[kind="metric-label"] {{
+        color: {t["text_dim"]};
+        font-size: 11px;
+        font-weight: 600;
+    }}
+    QLabel[kind="metric-value"] {{
+        color: {t["text"]};
+        font-size: 16px;
+        font-weight: 700;
+    }}
+    QLabel[kind="metric-value"][state="ok"] {{ color: {t["success"]}; }}
+    QLabel[kind="metric-value"][state="warn"] {{ color: {t["warn"]}; }}
+    QLabel[kind="metric-value"][state="error"] {{ color: {t["danger"]}; }}
+    QLabel[kind="metric-value"][state="info"] {{ color: {t["info"]}; }}
+    QLabel[kind="metric-value"][state="muted"] {{ color: {t["text_dim"]}; }}
+    QFrame#MetricTile {{
+        background: {t["surface"]};
+        border: 1px solid {t["border_subtle"]};
+        border-radius: {t["radius"]};
+    }}
+    QListWidget, QListWidget#LogList {{
+        background: {t["raised"]};
+        border: 1px solid {t["border_subtle"]};
+        border-radius: {t["radius"]};
+        padding: 4px;
+        outline: 0;
+    }}
+    QListWidget::item, QListWidget#LogList::item {{
+        padding: 6px 8px;
+        border-radius: 6px;
+        margin: 1px 0;
+        color: {t["text_muted"]};
+    }}
+    QListWidget::item:selected, QListWidget#LogList::item:selected {{
+        background: {t["primary_dark"]};
+        color: {t["text"]};
     }}
     """

@@ -19,8 +19,10 @@ class DesktopConfigTests(unittest.TestCase):
     def test_default_config_has_no_secrets(self):
         cfg = default_config()
         self.assertEqual(cfg["schema_version"], 1)
-        self.assertNotIn("rcon_password", cfg)
-        self.assertNotIn("password", str(cfg).lower())
+        for secret_key in ("rcon_password", "password", "secret", "token", "api_key"):
+            self.assertNotIn(secret_key, cfg)
+        # env-name field allowed; must not store actual secret value
+        self.assertEqual(cfg["rcon_password_env"], "RCON_PASSWORD")
 
     def test_get_config_path_uses_localappdata(self):
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": r"C:\Users\sofia\AppData\Local"}, clear=False):
@@ -72,6 +74,8 @@ class DesktopConfigTests(unittest.TestCase):
         base = default_config()
         cases = [
             {"ws_url": "ws://evil.example/"},
+            {"ws_url": "ws://localhost.evil.com/"},
+            {"ws_url": "ws://127.0.0.1.evil/"},
             {"rcon_host": "10.0.0.1"},
             {"rcon_port": 70000},
             {"dry_run": "yes"},
@@ -95,6 +99,50 @@ class DesktopConfigTests(unittest.TestCase):
         self.assertEqual(cfg["schema_version"], 1)
         self.assertFalse(cfg["dry_run"])
         self.assertEqual(cfg["ws_url"], default_config()["ws_url"])
+        self.assertFalse(cfg["arm_on_start"])
+        self.assertEqual(cfg["rcon_password_env"], "RCON_PASSWORD")
+
+    def test_new_fields_persist_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            cfg = default_config()
+            cfg["arm_on_start"] = True
+            cfg["rcon_password_env"] = "MY_RCON_ENV"
+            save_config(cfg, path)
+            loaded = load_config(path)
+            self.assertTrue(loaded["arm_on_start"])
+            self.assertEqual(loaded["rcon_password_env"], "MY_RCON_ENV")
+
+    def test_new_fields_validation(self):
+        bad_arm = default_config()
+        bad_arm["arm_on_start"] = "yes"
+        with self.assertRaises(DesktopConfigError):
+            validate_config(bad_arm)
+
+        for bad_env in ["", "  ", 123, "bad-name", "1BAD", "has space", "RCON;DROP"]:
+            cfg = default_config()
+            cfg["rcon_password_env"] = bad_env
+            with self.subTest(bad_env=bad_env):
+                with self.assertRaises(DesktopConfigError):
+                    validate_config(cfg)
+
+    def test_migration_old_config_keeps_safe_defaults(self):
+        old = {"schema_version": 1, "ws_url": "ws://localhost:21213/", "rcon_host": "127.0.0.1", "rcon_port": 25575}
+        cfg = validate_config(old)
+        self.assertFalse(cfg["arm_on_start"])
+        self.assertEqual(cfg["rcon_password_env"], "RCON_PASSWORD")
+        self.assertEqual(cfg["schema_version"], 1)
+
+    def test_rcon_password_env_name_not_secret_value(self):
+        cfg = default_config()
+        cfg["rcon_password_env"] = "RCON_PASSWORD"
+        validated = validate_config(cfg)
+        self.assertEqual(validated["rcon_password_env"], "RCON_PASSWORD")
+        # actual secret key still rejected
+        bad = default_config()
+        bad["rcon_password"] = "secret"
+        with self.assertRaises(DesktopConfigError):
+            validate_config(bad)
 
 
 if __name__ == "__main__":

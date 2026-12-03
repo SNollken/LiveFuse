@@ -13,6 +13,7 @@ SERVERDATA_AUTH = 3
 _ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _AUTH_ID = 1
 _TERMINATOR = b"\x00\x00"
+_MAX_PACKET_SIZE = 4 * 1024 * 1024  # ponytail: generous cap; tighten if protocol abuse observed
 
 
 class RconError(Exception):
@@ -65,7 +66,7 @@ class RconClient:
     def _read_packet(self, sock: socket.socket) -> tuple[int, int, bytes]:
         try:
             size = struct.unpack("<i", self._recv_exact(sock, 4))[0]
-            if size < 10:
+            if size < 10 or size > _MAX_PACKET_SIZE:
                 raise RconError("invalid RCON packet size")
             raw = self._recv_exact(sock, size)
         except OSError as exc:
@@ -113,6 +114,8 @@ class RconClient:
                     raise RconError("unexpected RCON packet during authentication")
                 if req_id == -1:
                     raise RconError("RCON authentication failed")
+                if req_id != _AUTH_ID:
+                    raise RconError("unexpected RCON auth response id")
                 break
         except BaseException:
             sock.close()
@@ -134,11 +137,13 @@ class RconClient:
         # ponytail: one RESPONSE_VALUE per command; add a sentinel-id read loop
         # only if multi-packet command output becomes necessary.
         while True:
-            _, p_type, body = self._read_packet(self._sock)
+            resp_id, p_type, body = self._read_packet(self._sock)
             if p_type == SERVERDATA_AUTH_RESPONSE:
                 self.close()
                 raise RconError("RCON authentication lost")
             if p_type == SERVERDATA_RESPONSE_VALUE:
+                if resp_id != req_id:
+                    continue  # stale/other response; ponytail covers multi-packet
                 return body.decode("utf-8", "replace").strip("\x00")
             raise RconError("unexpected RCON response")
 

@@ -137,6 +137,8 @@ class BridgeSessionTests(unittest.TestCase):
             kinds = [e["kind"] for e in s.get_recent_log()]
             self.assertIn("action_uncertain_timeout", kinds)
             self.assertNotIn("action_sent", kinds)
+            uncertain = [e for e in s.get_recent_log() if e["kind"] == "action_uncertain_timeout"]
+            self.assertEqual(uncertain[-1]["reason"], "timeout_after_send_no_retry")
         finally:
             s.stop()
 
@@ -177,12 +179,17 @@ class BridgeSessionTests(unittest.TestCase):
             st = s.get_status()
             self.assertTrue(st["paused"])
             self.assertEqual(st["queue_size"], 0)
+            self.assertEqual(st["last_transition"], "pause")
+            self.assertEqual(st["last_transition_reason"], "requested")
             # disarmed drop
             s.resume()
             s.disarm()
             out = s.handle_event(rules.LiveEvent("follow", {"uniqueId": "u9", "msgId": "m9"}, {}))
             self.assertTrue(out["dropped_by_state"])
             self.assertEqual(out["enqueued"], 0)
+            drops = [e for e in s.get_recent_log() if e["kind"] == "action_dropped"]
+            self.assertEqual(drops[-1]["reason"], "not_armed")
+            self.assertGreaterEqual(s.get_status()["dropped"], 1)
             # clear_pending API
             s.arm()
             s.pause()
@@ -203,7 +210,11 @@ class BridgeSessionTests(unittest.TestCase):
         out = s.handle_event(rules.LiveEvent("follow", {"uniqueId": "u", "msgId": "m"}, {}))
         self.assertEqual(out["enqueued"], 0)
         self.assertTrue(out["dropped_by_state"])
-        self.assertEqual(s.get_status()["fired"], 1)
+        st = s.get_status()
+        self.assertEqual(st["fired"], 1)
+        self.assertEqual(st["dropped"], 1)
+        drops = [e for e in s.get_recent_log() if e["kind"] == "action_dropped"]
+        self.assertEqual(drops[-1]["reason"], "not_running")
 
     def test_queue_full_drops(self):
         factory, _ = make_factory()
@@ -317,10 +328,17 @@ class BridgeSessionTests(unittest.TestCase):
             s.handle_event(rules.LiveEvent("follow", {"uniqueId": "u", "msgId": "m"}, {}))
             self.assertTrue(self._wait_for(lambda: s.get_status()["simulated"] == 1))
             st = s.get_status()
-            for k in ["running", "paused", "armed", "simulation", "queue_size", "processed", "fired", "sent", "simulated", "failed", "uncertain", "dropped", "ignored"]:
+            for k in ["running", "paused", "armed", "simulation", "queue_size", "processed", "fired", "sent", "simulated", "failed", "uncertain", "dropped", "ignored", "last_transition", "last_transition_reason", "transitions"]:
                 self.assertIn(k, st)
+            self.assertEqual(st["last_transition"], "start")
+            self.assertEqual(st["last_transition_reason"], "requested")
+            self.assertGreaterEqual(st["transitions"], 1)
             recent = s.get_recent_log()
             self.assertTrue(any(e["kind"] == "action_simulated" for e in recent))
+            simulated = [e for e in recent if e["kind"] == "action_simulated"]
+            self.assertEqual(simulated[-1]["reason"], "simulation_enabled")
+            transitions = [e for e in recent if e["kind"] == "session_transition"]
+            self.assertTrue(any(e["transition"] == "start" and e["reason"] == "requested" for e in transitions))
             self.assertIn("action_simulated", logs)
             limited = s.get_recent_log(limit=2)
             self.assertLessEqual(len(limited), 2)
@@ -339,8 +357,11 @@ class BridgeSessionTests(unittest.TestCase):
         for i in range(3):
             s.handle_event(rules.LiveEvent("follow", {"uniqueId": f"u{i}", "msgId": f"m{i}"}, {}))
         s.stop(clear_pending=True)
-        self.assertEqual(s.get_status()["queue_size"], 0)
-        self.assertFalse(s.get_status()["running"])
+        st = s.get_status()
+        self.assertEqual(st["queue_size"], 0)
+        self.assertFalse(st["running"])
+        self.assertEqual(st["last_transition"], "stop")
+        self.assertEqual(st["last_transition_reason"], "completed")
 
     def test_arm_disarm_api(self):
         factory, _ = make_factory()
@@ -351,11 +372,17 @@ class BridgeSessionTests(unittest.TestCase):
         s.start()
         try:
             s.disarm()
-            self.assertFalse(s.get_status()["armed"])
+            st = s.get_status()
+            self.assertFalse(st["armed"])
+            self.assertEqual(st["last_transition"], "disarm")
+            self.assertEqual(st["last_transition_reason"], "requested")
             out = s.handle_event(rules.LiveEvent("follow", {"uniqueId": "u", "msgId": "m"}, {}))
             self.assertTrue(out["dropped_by_state"])
             s.arm()
-            self.assertTrue(s.get_status()["armed"])
+            st2 = s.get_status()
+            self.assertTrue(st2["armed"])
+            self.assertEqual(st2["last_transition"], "arm")
+            self.assertEqual(st2["last_transition_reason"], "requested")
         finally:
             s.stop()
 

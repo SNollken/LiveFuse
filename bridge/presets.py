@@ -74,7 +74,7 @@ PRESETS: list[PresetDef] = [
         category="Like",
         rule={
             "event": "like",
-            "action_ref": "colheita_random",
+            "action_ref": "reward_random",
             "filter": {"like_threshold": 20},
             "cooldown_s": 10,
         },
@@ -86,7 +86,7 @@ PRESETS: list[PresetDef] = [
         category="Chat",
         rule={
             "event": "chat",
-            "action_ref": "colheita_boa",
+            "action_ref": "reward_good",
             "filter": {"chat_exact": "!boa"},
             "cooldown_s": 15,
         },
@@ -98,7 +98,7 @@ PRESETS: list[PresetDef] = [
         category="Chat",
         rule={
             "event": "chat",
-            "action_ref": "colheita_ruim",
+            "action_ref": "reward_bad",
             "filter": {"chat_exact": "!ruim"},
             "cooldown_s": 15,
         },

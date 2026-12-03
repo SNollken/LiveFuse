@@ -52,6 +52,7 @@ class TikFinityWS:
         self._reconnect = False
         self._scheduled = False
         self._stop = False
+        self._app: websocket.WebSocketApp | None = None
         self._lock = threading.Lock()
 
     def run(self) -> None:
@@ -67,12 +68,18 @@ class TikFinityWS:
                 on_error=self._on_error,
                 on_close=self._on_close,
             )
+            with self._lock:
+                self._app = app
 
             try:
                 app.run_forever()
             except KeyboardInterrupt:
-                self._stop = True
+                self.stop()
                 break
+            finally:
+                with self._lock:
+                    if self._app is app:
+                        self._app = None
 
             with self._lock:
                 reconnect = self._reconnect
@@ -84,7 +91,22 @@ class TikFinityWS:
             try:
                 time.sleep(delay)
             except KeyboardInterrupt:
+                self.stop()
                 break
+
+    def stop(self) -> None:
+        with self._lock:
+            if self._stop:
+                app = None
+            else:
+                self._stop = True
+                self._reconnect = False
+                app = self._app
+        if app is not None:
+            try:
+                app.close()
+            except Exception:
+                logger.debug("ws close during stop failed", exc_info=True)
 
     def _on_open(self, ws) -> None:
         with self._lock:

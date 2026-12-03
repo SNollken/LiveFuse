@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 SCHEMA_VERSION = 1
 APP_DIR_NAME = "LiveFuse"
@@ -19,6 +20,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "rcon_port": 25575,
     "dry_run": True,
     "log_all": False,
+    "arm_on_start": False,
+    "rcon_password_env": "RCON_PASSWORD",
     "allowed_events": ["chat", "gift", "share", "follow", "like", "roomUser", "subscribe"],
     "action_rules": [],
 }
@@ -72,9 +75,13 @@ def validate_config(data: dict[str, Any]) -> dict[str, Any]:
     cfg = migrate_config(data)
 
     ws_url = cfg.get("ws_url")
-    if not isinstance(ws_url, str) or not (
-        ws_url.startswith("ws://localhost") or ws_url.startswith("ws://127.0.0.1")
-    ):
+    if not isinstance(ws_url, str):
+        raise DesktopConfigError("invalid ws_url")
+    try:
+        parsed = urlparse(ws_url)
+    except Exception:
+        raise DesktopConfigError("invalid ws_url")
+    if parsed.scheme != "ws" or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise DesktopConfigError("invalid ws_url")
 
     host = cfg.get("rcon_host")
@@ -85,9 +92,17 @@ def validate_config(data: dict[str, Any]) -> dict[str, Any]:
     if type(port) is not int or not 1 <= port <= 65535:
         raise DesktopConfigError("invalid rcon_port")
 
-    for key in ("dry_run", "log_all"):
+    for key in ("dry_run", "log_all", "arm_on_start"):
         if type(cfg.get(key)) is not bool:
             raise DesktopConfigError(f"invalid {key}")
+
+    env_name = cfg.get("rcon_password_env")
+    if not isinstance(env_name, str) or not env_name.strip():
+        raise DesktopConfigError("invalid rcon_password_env")
+    env_name = env_name.strip()
+    if not all(c.isalnum() or c == "_" for c in env_name) or env_name[0].isdigit():
+        raise DesktopConfigError("invalid rcon_password_env")
+    cfg["rcon_password_env"] = env_name
 
     allowed = cfg.get("allowed_events")
     if not isinstance(allowed, list) or not allowed or any(

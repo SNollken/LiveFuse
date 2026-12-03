@@ -4,7 +4,7 @@ import struct
 import unittest
 from unittest import mock
 
-from bridge.rcon import RconClient, RconError
+from bridge.rcon import RconClient, RconError, _MAX_PACKET_SIZE
 
 
 def packet(req_id, ptype, body):
@@ -118,6 +118,19 @@ class TestRconProtocol(unittest.TestCase):
         self.assertTrue(fake.timeouts)
         self.assertEqual(set(fake.timeouts), {7.5})
 
+    def test_04b_validation_rejects_bad_config(self):
+        for kwargs in (
+            dict(host="127.0.0.1", port=0, password="pw"),
+            dict(host="127.0.0.1", port=65536, password="pw"),
+            dict(host="127.0.0.1", port="25575", password="pw"),
+            dict(host="127.0.0.1", port=25575, password=b"pw"),
+            dict(host="127.0.0.1", port=25575, password="pw", timeout=0),
+            dict(host="127.0.0.1", port=25575, password="pw", timeout=-1),
+            dict(host="127.0.0.1", port=25575, password="pw", timeout="x"),
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(RconError):
+                RconClient(**kwargs)
+
     def test_05_non_loopback_rejected_before_connect(self):
         with mock.patch("bridge.rcon.socket.socket") as ctor:
             with self.assertRaises(RconError):
@@ -131,6 +144,73 @@ class TestRconProtocol(unittest.TestCase):
                 self.assertIs(client._sock, fake)
                 self.assertFalse(fake.closed)
             self.assertTrue(fake.closed)
+
+    def test_07_command_requires_connection(self):
+        with self.assertRaisesRegex(RconError, "not connected"):
+            RconClient("127.0.0.1", 25575, "senha").command("say hi")
+
+    def test_08_command_rejects_non_string(self):
+        fake = FakeSocket(packet(1, 2, ""))
+        with mock.patch("bridge.rcon.socket.socket", return_value=fake):
+            client = RconClient("127.0.0.1", 25575, "senha")
+            client.connect()
+            with self.assertRaisesRegex(RconError, "command must be a string"):
+                client.command(123)  # type: ignore[arg-type]
+
+    def test_09_auth_lost_closes_socket(self):
+        fake = FakeSocket(packet(1, 2, ""), packet(2, 2, ""))
+        with mock.patch("bridge.rcon.socket.socket", return_value=fake):
+            client = RconClient("127.0.0.1", 25575, "senha")
+            client.connect()
+            with self.assertRaisesRegex(RconError, "authentication lost"):
+                client.command("say hi")
+            self.assertIsNone(client._sock)
+            self.assertTrue(fake.closed)
+
+    def test_10_malformed_packet_raises(self):
+        bad = struct.pack("<i", 10) + b"abcdefghij"  # missing \x00\x00 terminator
+        fake = FakeSocket(packet(1, 2, ""), bad)
+        with mock.patch("bridge.rcon.socket.socket", return_value=fake):
+            client = RconClient("127.0.0.1", 25575, "senha")
+            client.connect()
+            with self.assertRaisesRegex(RconError, "malformed RCON packet"):
+                client.command("say hi")
+
+    def test_11_invalid_packet_size_raises(self):
+        fake = FakeSocket(packet(1, 2, ""), struct.pack("<i", 9))
+        with mock.patch("bridge.rcon.socket.socket", return_value=fake):
+            client = RconClient("127.0.0.1", 25575, "senha")
+            client.connect()
+            with self.assertRaisesRegex(RconError, "invalid RCON packet size"):
+                client.command("say hi")
+
+    def test_12_oversized_packet_rejected(self):
+        fake = FakeSocket(packet(1, 2, ""), struct.pack("<i", _MAX_PACKET_SIZE + 1))
+        with mock.patch("bridge.rcon.socket.socket", return_value=fake):
+            client = RconClient("127.0.0.1", 25575, "senha")
+            client.connect()
+            with self.assertRaisesRegex(RconError, "invalid RCON packet size"):
+                client.command("say hi")
+
+    def test_13_stale_response_id_skipped(self):
+        # stale RESPONSE_VALUE (wrong id) then matching response
+        fake = FakeSocket(packet(1, 2, ""), packet(999, 0, "stale"), packet(2, 0, "ok"))
+        with mock.patch("bridge.rcon.socket.socket", return_value=fake):
+            client = RconClient("127.0.0.1", 25575, "senha")
+            client.connect()
+            self.assertEqual(client.command("say hi"), "ok")
+
+    def test_14_unexpected_auth_response_id_rejected(self):
+        fake = FakeSocket(packet(99, 2, ""))
+        with mock.patch("bridge.rcon.socket.socket", return_value=fake):
+            with self.assertRaisesRegex(RconError, "unexpected RCON auth response id"):
+                RconClient("127.0.0.1", 25575, "senha").connect()
+
+    def test_15_unexpected_packet_during_auth_rejected(self):
+        fake = FakeSocket(packet(1, 99, ""))
+        with mock.patch("bridge.rcon.socket.socket", return_value=fake):
+            with self.assertRaisesRegex(RconError, "unexpected RCON packet during authentication"):
+                RconClient("127.0.0.1", 25575, "senha").connect()
 
 
 if __name__ == "__main__":

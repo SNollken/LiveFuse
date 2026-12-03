@@ -5,6 +5,20 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from .theme import STATE_COLORS, TOKENS
+
+
+def _state_color(state: str | None, ok: bool | None) -> str:
+    if state:
+        key = str(state).strip().lower()
+        if key in STATE_COLORS:
+            return STATE_COLORS[key]
+    if ok is True:
+        return TOKENS["success"]
+    if ok is False:
+        return TOKENS["danger"]
+    return TOKENS["muted"]
+
 
 class Card(QFrame):
     def __init__(self, title: str = "", subtitle: str = "", parent: QWidget | None = None):
@@ -36,23 +50,43 @@ class Card(QFrame):
 
 
 class StatusPill(QLabel):
-    def __init__(self, text: str = "unknown", ok: bool | None = None, parent: QWidget | None = None):
+    def __init__(self, text: str = "unknown", ok: bool | None = None, parent: QWidget | None = None, state: str | None = None):
         super().__init__(text, parent)
         self.setObjectName("StatusPill")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.set_state(text, ok)
+        self.set_state(text, ok, state)
 
-    def set_state(self, text: str, ok: bool | None = None) -> None:
+    def set_state(self, text: str, ok: bool | None = None, state: str | None = None) -> None:
         self.setText(text)
-        if ok is True:
-            color = "#43b581"
-        elif ok is False:
-            color = "#ed5d74"
-        else:
-            color = "#919191"
+        color = _state_color(state, ok)
+        self.setToolTip(text)
         self.setStyleSheet(
-            f"#StatusPill {{ color: {color}; border-color: {color}; background: #212121; }}"
+            f"#StatusPill {{ color: {color}; border-color: {color}; background: {TOKENS['surface']}; }}"
         )
+
+
+class MetricTile(QFrame):
+    def __init__(self, label: str, value: str = "-", state: str = "muted", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("MetricTile")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(2)
+        self.label = QLabel(label)
+        self.label.setProperty("kind", "metric-label")
+        self.value = QLabel(value)
+        self.value.setProperty("kind", "metric-value")
+        self.value.setProperty("state", state)
+        lay.addWidget(self.label)
+        lay.addWidget(self.value)
+
+    def set_value(self, value: str, state: str | None = None) -> None:
+        self.value.setText(value)
+        if state is not None:
+            self.value.setProperty("state", state)
+            self.value.style().unpolish(self.value)
+            self.value.style().polish(self.value)
+            self.value.update()
 
 
 def make_nav_button(text: str, key: str) -> QPushButton:

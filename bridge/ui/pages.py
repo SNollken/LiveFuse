@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from PyQt6.QtCore import Qt
@@ -28,7 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from bridge.actions import CATALOG
+from bridge.actions import CATALOG, LiveEvent, Rule, render_action
 from bridge.presets import list_presets
 from bridge.ui.widgets import Card, PresetCard, StatusPill, hline
 
@@ -67,9 +68,11 @@ class ConnectionPage(PageBase):
         self.ws_pill = StatusPill("WS: desconectado", False)
         self.rcon_pill = StatusPill("RCON: desconhecido", None)
         self.session_pill = StatusPill("Sessão: pausada", False)
+        self.armed_pill = StatusPill("Armado: ?", None)
         top.addWidget(self.ws_pill)
         top.addWidget(self.rcon_pill)
         top.addWidget(self.session_pill)
+        top.addWidget(self.armed_pill)
         top.addStretch(1)
         self.btn_refresh = QPushButton("Atualizar")
         self.btn_refresh.setProperty("variant", "ghost")
@@ -117,8 +120,28 @@ class ConnectionPage(PageBase):
         conn.v.addLayout(btns)
         grid.addWidget(conn, 0, 0)
 
-        session = Card("Sessão", "Ativar, pausar, armar e simular evento sem abrir socket RCON.")
+        onboarding = Card("Onboarding / Checklist", "Confirme ambiente antes de live.")
+        self.check_labels: dict[str, QLabel] = {}
+        for key, text in [
+            ("ws", "TikFinity WS local (porta 21213)"),
+            ("rcon_tunnel", "RCON em túnel/loopback (127.0.0.1/::1/localhost)"),
+            ("rcon_env", "RCON_PASSWORD presente no ambiente"),
+            ("dry_run", "Dry-run ativo para teste seguro"),
+        ]:
+            lbl = QLabel(f"[ ] {text}")
+            lbl.setWordWrap(True)
+            self.check_labels[key] = lbl
+            onboarding.v.addWidget(lbl)
+        onboarding.v.addWidget(hline())
+        self.onboarding_hint = QLabel("")
+        self.onboarding_hint.setProperty("muted", True)
+        self.onboarding_hint.setWordWrap(True)
+        onboarding.v.addWidget(self.onboarding_hint)
+        grid.addWidget(onboarding, 1, 0)
+
+        session = Card("Sessão ao vivo", "Ativar, pausar, armar e simular evento sem abrir socket RCON.")
         self.session_state = QLabel("Estado: -")
+        self.session_state.setWordWrap(True)
         self.session_metrics = QLabel("Métricas: -")
         self.session_metrics.setProperty("muted", True)
         self.session_metrics.setWordWrap(True)
@@ -147,7 +170,7 @@ class ConnectionPage(PageBase):
         sim = QFormLayout()
         self.sim_event = QComboBox()
         self.sim_event.addItems(["follow", "share", "like", "gift", "chat", "subscribe", "roomUser"])
-        self.sim_user = QLineEdit("SofiaTeste")
+        self.sim_user = QLineEdit("LiveUser")
         self.sim_gift = QLineEdit("Rose")
         self.sim_count = QSpinBox()
         self.sim_count.setRange(0, 99999)
@@ -162,7 +185,7 @@ class ConnectionPage(PageBase):
         self.btn_sim = QPushButton("Simular evento")
         self.btn_sim.clicked.connect(self._simulate)
         session.v.addWidget(self.btn_sim, alignment=Qt.AlignmentFlag.AlignLeft)
-        grid.addWidget(session, 0, 1)
+        grid.addWidget(session, 0, 1, 2, 1)
 
         grid.setColumnStretch(0, 3)
         grid.setColumnStretch(1, 2)
@@ -179,22 +202,58 @@ class ConnectionPage(PageBase):
         self.dry_run.setChecked(bool(cfg.get("dry_run", True)))
         self.log_all.setChecked(bool(cfg.get("log_all", False)))
         self.arm_on_start.setChecked(bool(cfg.get("arm_on_start", False)))
+
         ws = bool(st.get("ws_connected"))
         rcon = st.get("rcon_connected")
         active = bool(st.get("active"))
+        armed = bool(st.get("armed", True))
+        dry_run = bool(cfg.get("dry_run", True))
+
         self.ws_pill.set_state("WS: conectado" if ws else "WS: desconectado", ws)
         if rcon is True:
             self.rcon_pill.set_state("RCON: ok", True)
         elif rcon is False:
             self.rcon_pill.set_state("RCON: indisponível", False)
         else:
-            self.rcon_pill.set_state("RCON: simulado/nd", None)
+            self.rcon_pill.set_state("RCON: simulado/nd" if dry_run else "RCON: desconhecido", None)
         self.session_pill.set_state("Sessão: ativa" if active else "Sessão: pausada", active)
-        self.session_state.setText(f"Estado: {'ativa' if active else 'pausada'} | armada={st.get('armed', True)} | dry_run={cfg.get('dry_run', True)}")
-        metrics = st.get("metrics") or {}
-        self.session_metrics.setText(
-            "Métricas: " + ", ".join(f"{k}={metrics.get(k, 0)}" for k in ["processed", "fired", "sent", "simulated", "failed", "uncertain", "dropped", "ignored", "queue_size"])
+        self.armed_pill.set_state("Armado" if armed else "Desarmado", armed)
+
+        self.session_state.setText(
+            f"Estado: {'ativa' if active else 'pausada'} | {'armado' if armed else 'desarmado'} | dry_run={dry_run} | WS={'ok' if ws else 'off'} | RCON={'ok' if rcon is True else ('simulado/nd' if rcon is None else 'off')}"
         )
+        metrics = st.get("metrics") or {}
+        keys = ["processed", "fired", "sent", "simulated", "failed", "uncertain", "dropped", "ignored", "queue_size"]
+        self.session_metrics.setText("Métricas: " + ", ".join(f"{k}={metrics.get(k, 0)}" for k in keys))
+        self._refresh_onboarding(cfg, st)
+
+    def _refresh_onboarding(self, cfg: dict[str, Any], st: dict[str, Any]) -> None:
+        ws_url = str(cfg.get("ws_url", ""))
+        host = str(cfg.get("rcon_host", ""))
+        env_name = str(cfg.get("rcon_password_env", "RCON_PASSWORD"))
+        env_present = bool(os.environ.get(env_name))
+        dry_run = bool(cfg.get("dry_run", True))
+        ws_ok = "21213" in ws_url and ("127.0.0.1" in ws_url or "localhost" in ws_url or "::1" in ws_url)
+        rcon_ok = host in {"127.0.0.1", "localhost", "::1"}
+        checks = {
+            "ws": (ws_ok, "TikFinity WS local (porta 21213)"),
+            "rcon_tunnel": (rcon_ok, "RCON em túnel/loopback (127.0.0.1/::1/localhost)"),
+            "rcon_env": (env_present, f"{env_name} presente no ambiente"),
+            "dry_run": (dry_run, "Dry-run ativo para teste seguro"),
+        }
+        missing = []
+        for key, (ok, text) in checks.items():
+            mark = "[x]" if ok else "[ ]"
+            color = "#43b581" if ok else "#f0b232"
+            lbl = self.check_labels[key]
+            lbl.setText(f"{mark} {text}")
+            lbl.setStyleSheet(f"color: {color};")
+            if not ok:
+                missing.append(text)
+        if missing:
+            self.onboarding_hint.setText("Pendente: " + "; ".join(missing))
+        else:
+            self.onboarding_hint.setText("Pronto para simular. Para envio real, mantenha túnel/loopback e desative dry-run com cuidado.")
 
     def _save(self) -> None:
         patch = {
@@ -319,6 +378,10 @@ class RulesPage(PageBase):
         form.addRow("Cooldown (s)", self.cooldown)
         form.addRow("User ID", self.user_id)
         editor.v.addLayout(form)
+        self.preview_label = QLabel("Preview: -")
+        self.preview_label.setProperty("muted", True)
+        self.preview_label.setWordWrap(True)
+        editor.v.addWidget(self.preview_label)
         ebtns = QHBoxLayout()
         self.btn_save = QPushButton("Salvar regra")
         self.btn_save.clicked.connect(self._save_rule)
@@ -364,6 +427,12 @@ class RulesPage(PageBase):
         cl.addWidget(self.cat_table, 1)
         self.tabs.addTab(cat_tab, "Catálogo de ações")
 
+        self.event.currentTextChanged.connect(self._update_preview)
+        self.action_ref.currentTextChanged.connect(self._update_preview)
+        self.min_count.valueChanged.connect(self._update_preview)
+        self.like_threshold.valueChanged.connect(self._update_preview)
+        self.chat_exact.textChanged.connect(self._update_preview)
+        self._update_preview()
         self.refresh()
 
     def _render_catalog(self) -> None:
@@ -391,6 +460,7 @@ class RulesPage(PageBase):
 
     def refresh(self) -> None:
         self._render_rules()
+        self._update_preview()
 
     def _filtered_rules(self) -> list[dict[str, Any]]:
         rules = self.controller.list_rules()
@@ -466,6 +536,7 @@ class RulesPage(PageBase):
                 self.chat_exact.setText(str(filt.get("chat_exact", "") or ""))
                 self.cooldown.setValue(int(r.get("cooldown_s", 0) or 0))
                 self.user_id.setText(str(filt.get("user_id", "") or ""))
+                self._update_preview()
                 return
 
     def _new_rule(self) -> None:
@@ -479,6 +550,24 @@ class RulesPage(PageBase):
         self.cooldown.setValue(0)
         self.user_id.setText("")
         self.table.clearSelection()
+        self._update_preview()
+
+    def _update_preview(self) -> None:
+        ref = self.action_ref.currentText().strip() or "say"
+        ev_name = self.event.currentText().strip() or "gift"
+        user = "LiveUser"
+        gift = "Rose"
+        count = self.min_count.value() if ev_name == "gift" else (self.like_threshold.value() or 1)
+        if ev_name == "chat":
+            comment = self.chat_exact.text().strip() or "!boa"
+            count = 1
+        else:
+            comment = self.chat_exact.text().strip() or "!boa"
+        try:
+            rendered = render_action(LiveEvent(user=user, gift=gift, count=max(1, int(count))), Rule(action_ref=ref))
+            self.preview_label.setText(f"Preview seguro: {rendered.command}")
+        except Exception as e:
+            self.preview_label.setText(f"Preview inválido: {e}")
 
     def _save_rule(self) -> None:
         rid = self.rule_id.text().strip()
@@ -520,7 +609,7 @@ class RulesPage(PageBase):
             self.refresh()
 
     def _add_preset(self, preset: dict) -> None:
-        base = dict(preset.get("rule") or {})
+        base_rule = dict(preset.get("rule") or {})
         existing = {str(r.get("id")) for r in self.controller.list_rules()}
         rid = str(preset.get("id") or "preset")
         cand = rid
@@ -531,10 +620,10 @@ class RulesPage(PageBase):
         rule = {
             "id": cand,
             "enabled": True,
-            "event": base.get("event", "gift"),
-            "action_ref": base.get("action_ref", "say"),
-            "filter": dict(base.get("filter") or {}),
-            "cooldown_s": int(base.get("cooldown_s", 0) or 0),
+            "event": base_rule.get("event", "gift"),
+            "action_ref": base_rule.get("action_ref", "say"),
+            "filter": dict(base_rule.get("filter") or {}),
+            "cooldown_s": int(base_rule.get("cooldown_s", 0) or 0),
         }
         self.controller.upsert_rule(rule)
         self.rule_id.setText(cand)
@@ -555,8 +644,8 @@ class RulesPage(PageBase):
         payload = {
             "event": ev,
             "data": {
-                "uniqueId": "SofiaTeste",
-                "nickname": "SofiaTeste",
+                "uniqueId": "LiveUser",
+                "nickname": "LiveUser",
                 "giftName": "Rose",
                 "repeatCount": max(1, self.min_count.value()),
                 "likeCount": max(1, self.like_threshold.value() or self.min_count.value() or 1),
@@ -584,12 +673,21 @@ class LogsPage(PageBase):
         self.btn_clear = QPushButton("Limpar")
         self.btn_clear.setProperty("variant", "ghost")
         self.btn_clear.clicked.connect(self._clear)
+        self.btn_export = QPushButton("Exportar logs")
+        self.btn_export.setProperty("variant", "ghost")
+        self.btn_export.clicked.connect(self._export)
         bar.addWidget(QLabel("Filtro"))
         bar.addWidget(self.level)
         bar.addStretch(1)
+        bar.addWidget(self.btn_export)
         bar.addWidget(self.btn_refresh)
         bar.addWidget(self.btn_clear)
         self.root.addLayout(bar)
+
+        self.summary = QLabel("Resumo: -")
+        self.summary.setProperty("muted", True)
+        self.summary.setWordWrap(True)
+        self.root.addWidget(self.summary)
 
         self.list = QListWidget()
         self.root.addWidget(self.list, 1)
@@ -601,20 +699,38 @@ class LogsPage(PageBase):
         logs = self.controller.get_logs() if hasattr(self.controller, "get_logs") else []
         for row in logs[-500:]:
             level = str(row.get("level", "info"))
-            if want != "Todos" and want != level and not (want == "action" and str(level).startswith("action")):
+            if want != "Todos" and want != level and not (want == "action" and str(level).startswith("action")) and not (want == "error" and level in ("error", "action_uncertain_timeout", "action_failed")):
                 continue
             text = f"[{row.get('ts','')}] {level}: {row.get('message','')}"
             item = QListWidgetItem(text)
-            if str(level) in ("error", "action_uncertain_timeout"):
+            if str(level) in ("error", "action_uncertain_timeout", "action_failed"):
                 item.setForeground(Qt.GlobalColor.red)
             self.list.addItem(item)
         self.list.scrollToBottom()
+        st = self.controller.get_status() if hasattr(self.controller, "get_status") else {}
+        metrics = st.get("metrics") or {}
+        self.summary.setText(
+            "Resumo: " + ", ".join(
+                f"{k}={metrics.get(k, 0)}" for k in ["processed", "fired", "sent", "simulated", "failed", "uncertain", "dropped", "ignored"]
+            )
+        )
 
     def _clear(self) -> None:
         fn = getattr(self.controller, "clear_logs", None)
         if fn:
             fn()
         self.refresh()
+
+    def _export(self) -> None:
+        fn = getattr(self.controller, "export_logs", None)
+        if not callable(fn):
+            QMessageBox.information(self, "Logs", "Exportação indisponível neste controller.")
+            return
+        try:
+            path = fn()
+            QMessageBox.information(self, "Logs", f"Logs exportados: {path}")
+        except Exception as e:
+            QMessageBox.warning(self, "Logs", f"Falha ao exportar: {e}")
 
 
 class ConfigPage(PageBase):

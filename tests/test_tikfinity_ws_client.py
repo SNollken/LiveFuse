@@ -111,6 +111,43 @@ class TestTikFinityWS(unittest.TestCase):
         sleep.assert_not_called()
         self.assertTrue(client._stop)
 
+    def test_06_stop_publico_idempotente_fecha_app(self):
+        client = TikFinityWS("ws://x", lambda event: None, make_config())
+        app = mock.Mock()
+        client._app = app
+        client.stop()
+        client.stop()
+        self.assertTrue(client._stop)
+        self.assertFalse(client._reconnect)
+        app.close.assert_called_once()
+
+    def test_07_stop_durante_backoff_nao_reconecta(self):
+        client = TikFinityWS("ws://x", lambda event: None, make_config(reconnect_base_s=5))
+        apps = [mock.Mock(name="app1"), mock.Mock(name="app2")]
+
+        def run_forever():
+            if app_cls.call_count == 1:
+                client._schedule_reconnect()
+                return
+            raise AssertionError("nao deveria reconectar apos stop")
+
+        with mock.patch("bridge.tikfinity_ws.websocket.WebSocketApp") as app_cls, mock.patch(
+            "bridge.tikfinity_ws.time.sleep"
+        ) as sleep:
+            app_cls.side_effect = apps
+
+            def sleep_side_effect(_delay):
+                client.stop()
+
+            sleep.side_effect = sleep_side_effect
+            apps[0].run_forever.side_effect = run_forever
+            client.run()
+
+        app_cls.assert_called_once()
+        sleep.assert_called_once_with(5)
+        self.assertTrue(client._stop)
+        self.assertFalse(client._reconnect)
+
 
 if __name__ == "__main__":
     unittest.main()

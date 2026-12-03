@@ -48,6 +48,8 @@ class SessionStatus:
     uncertain: int = 0
     dropped: int = 0
     ignored: int = 0
+    last_transition: str = ""
+    last_transition_reason: str = ""
 
 
 class BridgeSession:
@@ -90,6 +92,7 @@ class BridgeSession:
         self._sleep = sleep or time.sleep
         self._rcon_factory = rcon_factory or self._default_rcon_factory
         self._last_send_mono: float | None = None
+        self._transitions: int = 0
 
     @staticmethod
     def _default_rcon_factory(cfg: RconConfig):
@@ -107,9 +110,31 @@ class BridgeSession:
                 logger.exception("session on_log callback failed")
         return entry
 
+    def _record_transition(self, name: str, reason: str, **fields: Any) -> dict[str, Any]:
+        with self._lock:
+            self._transitions += 1
+            self._status.last_transition = name
+            self._status.last_transition_reason = reason
+            transition_no = self._transitions
+            state = {
+                "running": self._status.running,
+                "paused": self._status.paused,
+                "armed": self._status.armed,
+                "simulation": self._status.simulation,
+            }
+        return self._emit(
+            "session_transition",
+            transition=name,
+            reason=reason,
+            transition_no=transition_no,
+            state=state,
+            **fields,
+        )
+
     def start(self) -> None:
         with self._lock:
             if self._running:
+                self._record_transition("start", "already_running")
                 return
             self._stop_event.clear()
             self._wake_event.set()
@@ -119,6 +144,7 @@ class BridgeSession:
                 target=self._worker_loop, name="bridge-session-worker", daemon=True
             )
             self._worker.start()
+        self._record_transition("start", "requested")
         self._emit("session_started")
 
     def stop(self, *, clear_pending: bool = True) -> None:
@@ -126,7 +152,10 @@ class BridgeSession:
         with self._lock:
             if not self._running:
                 if clear_pending:
-                    self._clear_queue_locked(reason="stopped")
+                    n = self._clear_queue_locked(reason="stopped_while_idle")
+                    if n:
+                        self._emit("pending_cleared", reason="stopped_while_idle", count=n)
+                self._record_transition("stop", "already_stopped", clear_pending=clear_pending)
                 return
             self._running = False
             self._status.running = False
@@ -134,6 +163,7 @@ class BridgeSession:
             self._wake_event.set()
             worker = self._worker
             self._worker = None
+        self._record_transition("stop", "requested", clear_pending=clear_pending)
         self._emit("session_stopping", clear_pending=clear_pending)
         try:
             self._queue.put_nowait(None)
@@ -141,45 +171,68 @@ class BridgeSession:
             pass
         if worker is not None:
             worker.join(timeout=5.0)
+        cleared = 0
         if clear_pending:
             with self._lock:
-                self._clear_queue_locked(reason="stopped")
+                cleared = self._clear_queue_locked(reason="stopped")
+            if cleared:
+                self._emit("pending_cleared", reason="stopped", count=cleared)
+        self._record_transition("stop", "completed", clear_pending=clear_pending, cleared=cleared)
         self._emit("session_stopped")
 
     def pause(self) -> None:
         with self._lock:
+            already = self._paused
             self._paused = True
             self._status.paused = True
-            self._clear_queue_locked(reason="paused")
+            n = self._clear_queue_locked(reason="paused")
         self._wake_event.set()
+        if n:
+            self._emit("pending_cleared", reason="paused", count=n)
+        self._record_transition("pause", "already_paused" if already else "requested", cleared=n)
         self._emit("session_paused")
 
     def resume(self) -> None:
         with self._lock:
+            already_running = not self._paused
             self._paused = False
             self._status.paused = False
         self._wake_event.set()
+        self._record_transition("resume", "already_resumed" if already_running else "requested")
         self._emit("session_resumed")
 
     def arm(self) -> None:
         with self._lock:
+            already = self._armed
             self._armed = True
             self._status.armed = True
+        self._record_transition("arm", "already_armed" if already else "requested")
         self._emit("session_armed")
 
     def disarm(self) -> None:
         with self._lock:
+            already = not self._armed
             self._armed = False
             self._status.armed = False
-            self._clear_queue_locked(reason="disarmed")
+            n = self._clear_queue_locked(reason="disarmed")
         self._wake_event.set()
+        if n:
+            self._emit("pending_cleared", reason="disarmed", count=n)
+        self._record_transition("disarm", "already_disarmed" if already else "requested", cleared=n)
         self._emit("session_disarmed")
 
     def set_simulation(self, enabled: bool) -> None:
+        enabled = bool(enabled)
         with self._lock:
-            self._simulation = bool(enabled)
-            self._status.simulation = self._simulation
-        self._emit("simulation_changed", simulation=self._simulation)
+            changed = self._simulation != enabled
+            self._simulation = enabled
+            self._status.simulation = enabled
+        self._record_transition(
+            "simulation",
+            "changed" if changed else "unchanged",
+            simulation=enabled,
+        )
+        self._emit("simulation_changed", simulation=enabled)
 
     def clear_pending(self, reason: str = "cleared") -> int:
         with self._lock:
@@ -231,6 +284,9 @@ class BridgeSession:
                 "uncertain": self._status.uncertain,
                 "dropped": self._status.dropped,
                 "ignored": self._status.ignored,
+                "last_transition": self._status.last_transition,
+                "last_transition_reason": self._status.last_transition_reason,
+                "transitions": self._transitions,
             }
 
     def get_recent_log(self, limit: int | None = None) -> list[dict[str, Any]]:
@@ -305,11 +361,21 @@ class BridgeSession:
                 continue
             if (not armed) or paused or (not running):
                 summary["dropped_by_state"] = True
+                reasons = []
+                if not running:
+                    reasons.append("not_running")
+                if not armed:
+                    reasons.append("not_armed")
+                if paused:
+                    reasons.append("paused")
+                reason = ",".join(reasons) or "unknown"
+                with self._lock:
+                    self._status.dropped += 1
                 self._emit(
                     "action_dropped",
                     rule_id=dec.rule_id,
                     action_ref=dec.action_ref,
-                    reason="not_armed_or_paused_or_not_running",
+                    reason=reason,
                     armed=armed,
                     paused=paused,
                     running=running,
@@ -374,7 +440,7 @@ class BridgeSession:
                 with self._lock:
                     self._status.simulated += 1
                     self._last_send_mono = self._now_mono()
-                self._emit("action_simulated", **item)
+                self._emit("action_simulated", reason="simulation_enabled", **item)
                 continue
             try:
                 client = self._rcon_factory(rconf)
@@ -396,7 +462,12 @@ class BridgeSession:
                 with self._lock:
                     self._status.uncertain += 1
                     self._last_send_mono = self._now_mono()
-                self._emit("action_uncertain_timeout", error=str(exc), **item)
+                self._emit(
+                    "action_uncertain_timeout",
+                    reason="timeout_after_send_no_retry",
+                    error=str(exc),
+                    **item,
+                )
             except RconError as exc:
                 with self._lock:
                     self._status.failed += 1

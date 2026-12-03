@@ -1,87 +1,62 @@
 # LiveFuse
 
-App desktop local (Windows) para conectar eventos TikTok LIVE a ações seguras em Minecraft. Fonte MVP: TikFinity Desktop WebSocket local; motor de regras próprio; ações fechadas/allowlist; UI PyQt6. Marca própria: LiveFuse.
+App desktop local (Windows) para conectar eventos TikTok LIVE a ações seguras em Minecraft. Fonte: TikFinity Desktop WebSocket local; motor de regras próprio; ações fechadas/allowlist; UI PyQt6. Marca própria: LiveFuse.
 
-## Escopo
+## Estado atual
 
-- Pasta base: `C:/Coding/LiveFuse/`.
-- Sem commit/push. Nao mexer fora da pasta. Nao tocar na VPS.
-- Documentacao alinhada a assinaturas congeladas:
-  - `bridge/config.py`: `BridgeConfig`, `load_config(path) -> BridgeConfig`
-  - `bridge/rcon.py`: `RconClient`
-  - `bridge/mapping.py`: `sanitize_token(...)`, `map_event(...)`
-  - `bridge/tikfinity_ws.py`: `TikFinityEvent`, `TikFinityWS`
-  - `bridge/main.py`: `main(argv) -> int`
+- **Desktop PyQt6 (principal):** `py -3.12 -m bridge.desktop`
+  - `LIVEFUSE_STUB=1`: controller stub, sem persistência/sessão real.
+  - Default: `LiveFuseController` com sessão real, config versionada em `%LOCALAPPDATA%/LiveFuse/config.json` (migração/fallback do legado `%LOCALAPPDATA%/instalação legada anterior/config.json`).
+- **CLI TOML legado:** `py -3.12 -m bridge.main --config config.toml [--dry-run]`. Contrato TOML mantido para CLI; desktop usa JSON próprio (schemas diferentes, ver `config.example.toml`).
+- **Gate E2E live real:** BLOQUEADO por ambiente autorizado. Não executar/alegar validação E2E live real sem ambiente autorizado, credenciais/infra de teste aprovadas e janela controlada.
 
 ## Requisitos
 
 - Windows, Python 3.12 (`py -3.12`).
-- TikFinity Desktop na **mesma maquina** do bridge.
+- TikFinity Desktop na **mesma máquina** do app/bridge.
 
-Instalacao deps:
+Instalação deps:
 
 ```powershell
 py -3.12 -m pip install -r requirements.txt
 ```
 
-## Setup
+## Configuração
 
-1. Copiar config:
+### Desktop (JSON)
+
+- Caminho: `%LOCALAPPDATA%/LiveFuse/config.json` (schema versionado; segredos proibidos no JSON).
+- Campos relevantes: `ws_url`, `rcon_host`, `rcon_port`, `rcon_password_env`, `dry_run`, `log_all`, `arm_on_start`, `allowed_events`, `action_rules`.
+- Senha RCON: **somente** por variável de ambiente nomeada em `rcon_password_env` (default `RCON_PASSWORD`). Nunca salvar senha no arquivo.
+
+### CLI legado (TOML)
+
+1. Copiar exemplo:
 
    ```powershell
    Copy-Item config.example.toml config.toml
    ```
 
-2. Ajustar `config.toml` conforme necessario. Nao commitar segredo real.
-3. Definir senha RCON por env (nunca hardcode em repo/chat):
+2. Ajustar `config.toml`. Não commitar segredo real.
+3. Definir senha RCON por env:
 
    ```powershell
    $env:RCON_PASSWORD = "<senha-rcon>"
    ```
 
-   `config.example.toml` define `[bridge].rcon_password_env = "RCON_PASSWORD"`; senha vem de ambiente, nunca do TOML.
+`config.example.toml` define `[bridge].rcon_password_env = "RCON_PASSWORD"` e `dry_run = true`. Contrato CLI: `[bridge]`, `[events].allowed`, `[commands]` templates.
 
-## Tune SSH RCON (obrigatorio)
+## Execução
 
-Abrir tunnel local antes de rodar bridge sem dry-run:
-
-```powershell
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:25575:127.0.0.1:25575 <host-ssh>
-```
-
-Regras:
-- NAO usar `ClearAllForwardings`.
-- NAO usar alias `VPS-tunnel`.
-- NAO usar porta `3000/21213`.
-- RCON permanece local via loopback tunnel; nunca expor RCON.
-
-## TikFinity Desktop / WebSocket
-
-- Endpoint: `ws://localhost:21213/` (servido pelo TikFinity Desktop na mesma maquina).
-- Antes de conectar bridge:
-  - abrir TikFinity Desktop;
-  - entrar username TikTok;
-  - clicar Connect;
-  - manter live ativa.
-- Ativar WebSockets em `Settings/Tools -> WebSockets` (porta default `21213`).
-- Usar `log_all` para descobrir schema real de eventos/payloads.
-
-## Execucao
-
-### UI Desktop LiveFuse
+### Desktop
 
 ```powershell
-py -3.12 -m pip install -r requirements.txt
 py -3.12 -m bridge.desktop
 ```
 
-Modos:
-- `LIVEFUSE_STUB=1` usa controller stub sem persistência/sessão real.
-- Default usa `LiveFuseController` (sessão real + config `%LOCALAPPDATA%/LiveFuse/config.json`, migração/fallback do legado `TikLiveBridge`).
+Checklist antes de live: TikFinity conectado, WS local `ws://127.0.0.1:21213/`, túnel RCON loopback ativo, env de senha definido, dry-run/simulação validado.
 
 ### CLI legado
-
-Entrypoint: `bridge/main.py` (`py -3.12 -m bridge.main`).
 
 Dry-run primeiro (sem enviar comando RCON):
 
@@ -95,36 +70,65 @@ Validar logs/eventos mapeados. Depois, sem dry-run:
 py -3.12 -m bridge.main --config config.toml
 ```
 
-## Eventos suportados (oficiais)
+## Túnel SSH RCON (obrigatório para envio real)
 
-- `chat`
-- `gift`
-- `share`
-- `follow`
-- `like`
-- `roomUser`
-- `subscribe`
+Abrir túnel local antes de rodar bridge sem dry-run/simulação real:
 
-Allowlist em `[events].allowed`; templates em `[commands]` em `config.toml`.
-Templates aceitam somente `{user}`, `{gift}`, `{count}` e comandos começam com `say ` ou `function livefuse:`.
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:25575:127.0.0.1:25575 <host-ssh>
+```
 
+Regras:
+- NÃO usar `ClearAllForwardings`.
+- NÃO usar alias `VPS-tunnel`.
+- NÃO usar porta `3000/21213`.
+- RCON permanece local via loopback/túnel; nunca expor RCON.
 
-## Limites de seguranca
+## TikFinity Desktop / WebSocket
 
-- Nunca expor RCON. Host RCON só loopback/túnel local.
-- Nao reiniciar servidor com jogadores.
-- Comandos somente da allowlist: prefixo `say ` ou `function livefuse:`.
+- Endpoint: `ws://localhost:21213/` (servido pelo TikFinity Desktop na mesma máquina).
+- Antes de conectar: abrir TikFinity, informar username TikTok, clicar Connect, manter live ativa.
+- Ativar WebSockets em `Settings/Tools -> WebSockets` (porta default `21213`).
+- `log_all` ajuda a descobrir schema real de eventos/payloads.
+
+## Eventos suportados
+
+- `chat`, `gift`, `share`, `follow`, `like`, `roomUser`, `subscribe`
+
+## Presets alinhados (catálogo seguro)
+
+Presets disponíveis na UI/API: `gift_say`, `gift_spawn_zombie`, `follow_say`, `share_say`, `like_colheita_random`, `chat_colheita_boa`, `chat_colheita_ruim`. Presets mapeiam para `action_ref` do catálogo fechado (`say`, `spawn_zombie`, `reward_random`, `reward_good`, `reward_bad` e aliases compatíveis). Sem comando livre.
+
+## Segurança e invariantes
+
+- Nunca expor RCON. Host RCON só loopback/túnel local (`127.0.0.1`/`localhost`/`::1`).
+- Comandos somente allowlist: prefixo `say ` ou `function livefuse:`. Templates/placeholders permitidos: `{user}`, `{gift}`, `{count}`.
 - Sem `@a` punitivo. Sem comando livre vindo de chat/evento.
-- Timeout RCON pós-envio = resultado incerto, sem retry automático.
-- Simulação não abre socket RCON. Pausa/desarme descarta pendências.
-- Segredos fora de arquivo versionado; senha RCON só por env (`RCON_PASSWORD`).
-- Sem cronjob/systemd sem pedido explicito.
+- **Dry-run/simulação:** não abre socket RCON; ações renderizadas são contabilizadas como simuladas.
+- **Timeout RCON pós-envio:** resultado incerto, **sem retry automático** (`action_uncertain_timeout`, razão `timeout_after_send_no_retry`).
+- **Pausa/desarme:** descarta pendências; transições registradas em log/sessão.
+- Segredos fora de arquivo versionado; senha RCON só por env.
+- Export de logs: sanitiza por padrão; respeita `log_all` para incluir payloads/campos omitidos quando configurado.
 
-## Troubleshooting rapido
+## Export de logs
+
+UI desktop oferece exportação de logs. Exportação gera JSON local com `controller_logs` e `session_logs` sanitizados por padrão; com `log_all=true`, inclui payload/campos detalhados conforme política de sanitização segura (segredos sempre redigidos).
+
+## Troubleshooting
 
 | Sintoma | Checagem |
 |---|---|
-| WS nao conecta | TikFinity aberto, username conectado, live ativa, WebSockets ativado porta 21213 |
-| RCON falha | Tunnel SSH ativo no loopback 25575, env nomeado por `[bridge].rcon_password_env` definido, `[bridge].rcon_host`/`rcon_port` corretos |
-| Evento ignorado | Evento em `[events].allowed`, template em `[commands]`, validar payload com `log_all` |
-| Comando bloqueado | Confirmar allowlist `say `/`function livefuse:` e ausência de alvo punitivo |
+| WS não conecta | TikFinity aberto, username conectado, live ativa, WebSockets ativado porta 21213, `ws_url` local |
+| RCON falha | Túnel SSH ativo no loopback 25575, env nomeado por `rcon_password_env` definido, host/porta loopback corretos |
+| Evento ignorado | Evento permitido, regra habilitada, filtro/cooldown, validar payload com `log_all` |
+| Comando bloqueado | Confirmar allowlist `say `/`function livefuse:` e ausência de alvo punitivo/comando livre |
+| Ação incerta | Timeout pós-envio RCON: não houve retry automático; verificar estado no servidor antes de repetir manualmente |
+| Simulação não envia | Esperado quando dry-run/simulação ativo; desativar apenas com túnel/ambiente seguro |
+| Export de logs incompleto | Verificar `log_all`; segredos são sempre redigidos, payload pode ser omitido por padrão |
+
+## Desenvolvimento
+
+- Testes: `py -3.12 -m unittest discover -s tests -p "test_*.py"`
+- UI smoke: `py -3.12 -m unittest tests.test_ui_smoke -v`
+- Build PyInstaller: `py -3.12 -m PyInstaller LiveFuse.spec` (validar assets/deps no ambiente de build).
+- Gate E2E live real: **BLOQUEADO por ambiente autorizado**. Simulação/local tests não substituem E2E live real.

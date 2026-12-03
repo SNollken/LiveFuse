@@ -282,5 +282,256 @@ class GeneralRuleTests(unittest.TestCase):
         self.assertEqual(build_dedupe_key(e, rule), build_dedupe_key(e, rule))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class DefensiveValidationTests(unittest.TestCase):
+    def test_invalid_like_threshold_rejected(self):
+        rule = Rule(
+            id="lbad",
+            enabled=True,
+            event="like",
+            action_ref="act",
+            filter=RuleFilter(like_threshold=0),
+        )
+        d = evaluate_event(ev("like", {"likeCount": 1, "msgId": "1", "uniqueId": "u"}), [rule], RuleState(), 1.0)
+        self.assertFalse(d[0].fired)
+        self.assertEqual(d[0].reason, "invalid_like_threshold")
+
+        rule2 = Rule(
+            id="lbad2",
+            enabled=True,
+            event="like",
+            action_ref="act",
+            filter=RuleFilter(like_threshold=-5),
+        )
+        d2 = evaluate_event(ev("like", {"likeCount": 1, "msgId": "2", "uniqueId": "u"}), [rule2], RuleState(), 1.0)
+        self.assertEqual(d2[0].reason, "invalid_like_threshold")
+
+    def test_invalid_min_count_rejected(self):
+        rule = Rule(
+            id="mbad",
+            enabled=True,
+            event="gift",
+            action_ref="act",
+            filter=RuleFilter(min_count=0),
+        )
+        d = evaluate_event(ev("gift", {"giftName": "Rose", "repeatCount": 2, "msgId": "1"}), [rule], RuleState(), 1.0)
+        self.assertFalse(d[0].fired)
+        self.assertEqual(d[0].reason, "invalid_min_count")
+
+    def test_invalid_cooldown_rejected(self):
+        rule = Rule(id="cdbad", enabled=True, event="follow", action_ref="act", cooldown_s=-1)
+        d = evaluate_event(ev("follow", {"uniqueId": "u", "msgId": "1"}), [rule], RuleState(), 1.0)
+        self.assertFalse(d[0].fired)
+        self.assertEqual(d[0].reason, "invalid_cooldown_s")
+
+        rule2 = Rule(id="cdbad2", enabled=True, event="follow", action_ref="act", cooldown_s=float("inf"))
+        d2 = evaluate_event(ev("follow", {"uniqueId": "u", "msgId": "2"}), [rule2], RuleState(), 1.0)
+        self.assertEqual(d2[0].reason, "invalid_cooldown_s")
+
+    def test_invalid_chat_exact_rejected(self):
+        rule = Rule(
+            id="chbad",
+            enabled=True,
+            event="chat",
+            action_ref="act",
+            filter=RuleFilter(chat_exact="   "),
+        )
+        d = evaluate_event(ev("chat", {"comment": "hi", "msgId": "1", "uniqueId": "u"}), [rule], RuleState(), 1.0)
+        self.assertFalse(d[0].fired)
+        self.assertEqual(d[0].reason, "invalid_chat_exact")
+
+        rule2 = Rule(
+            id="chbad2",
+            enabled=True,
+            event="chat",
+            action_ref="act",
+            filter=RuleFilter(chat_exact="x" * 513),
+        )
+        d2 = evaluate_event(ev("chat", {"comment": "x", "msgId": "2", "uniqueId": "u"}), [rule2], RuleState(), 1.0)
+        self.assertEqual(d2[0].reason, "invalid_chat_exact")
+
+    def test_invalid_event_data_shape_ignored_safely(self):
+        rule = Rule(id="r", enabled=True, event="follow", action_ref="act")
+        bad_event = LiveEvent(event="follow", data=None, raw={})  # type: ignore[arg-type]
+        d = evaluate_event(bad_event, [rule], RuleState(), 1.0)
+        self.assertEqual(d, [])
+
+    def test_invalid_rule_shape_ignored_safely(self):
+        good = Rule(id="ok", enabled=True, event="follow", action_ref="act")
+        d = evaluate_event(
+            ev("follow", {"uniqueId": "u", "msgId": "1"}),
+            [None, {"bad": True}, good],  # type: ignore[list-item]
+            RuleState(),
+            1.0,
+        )
+        self.assertEqual(len(d), 1)
+        self.assertTrue(d[0].fired)
+        self.assertEqual(d[0].rule_id, "ok")
+
+    def test_gift_id_missing_mismatch(self):
+        rule = Rule(
+            id="gid",
+            enabled=True,
+            event="gift",
+            action_ref="act",
+            filter=RuleFilter(gift_id=123),
+        )
+        d = evaluate_event(ev("gift", {"giftName": "Rose", "repeatCount": 1, "msgId": "1"}), [rule], RuleState(), 1.0)
+        self.assertFalse(d[0].fired)
+        self.assertEqual(d[0].reason, "gift_id_mismatch")
+
+    def test_string_numeric_filters_normalized(self):
+        rule = Rule(
+            id="norm",
+            enabled=True,
+            event="gift",
+            action_ref="act",
+            filter=RuleFilter(min_count="2"),  # type: ignore[arg-type]
+            cooldown_s="1.5",  # type: ignore[arg-type]
+        )
+        state = RuleState()
+        d1 = evaluate_event(ev("gift", {"giftName": "Rose", "repeatCount": 2, "msgId": "1"}), [rule], state, 10.0)
+        self.assertTrue(d1[0].fired)
+        d2 = evaluate_event(ev("gift", {"giftName": "Rose", "repeatCount": 2, "msgId": "2"}), [rule], state, 11.0)
+        self.assertEqual(d2[0].reason, "cooldown")
+
+
+class DefensiveAbuseTests(unittest.TestCase):
+    def test_large_chat_payload_no_match_no_crash(self):
+        rule = Rule(
+            id="chat-big",
+            enabled=True,
+            event="chat",
+            action_ref="act",
+            filter=RuleFilter(chat_exact="oi"),
+        )
+        big = "x" * 20_000
+        d = evaluate_event(ev("chat", {"comment": big, "msgId": "1", "uniqueId": "u"}), [rule], RuleState(), 1.0)
+        self.assertFalse(d[0].fired)
+        self.assertEqual(d[0].reason, "chat_exact_mismatch")
+        self.assertIsNone(d[0].action_ref)
+
+    def test_unicode_and_control_chars_in_chat(self):
+        rule = Rule(
+            id="chat-u",
+            enabled=True,
+            event="chat",
+            action_ref="act",
+            filter=RuleFilter(chat_exact="oi"),
+        )
+        cases = [
+            ("oi\x00", "chat_exact_mismatch"),
+            ("oi\x07\x1f", "chat_exact_mismatch"),
+            ("oi\u200b", "chat_exact_mismatch"),
+            ("  OI \n\t ", "fired"),
+        ]
+        for i, (comment, reason) in enumerate(cases):
+            with self.subTest(comment=repr(comment)):
+                d = evaluate_event(
+                    ev("chat", {"comment": comment, "msgId": str(i), "uniqueId": "u"}),
+                    [rule],
+                    RuleState(),
+                    float(i),
+                )
+                self.assertEqual(d[0].reason, reason)
+
+    def test_chat_exact_rejects_oversized_and_non_string(self):
+        big = "x" * 513
+        rule_big = Rule(id="c1", enabled=True, event="chat", action_ref="act", filter=RuleFilter(chat_exact=big))
+        d1 = evaluate_event(ev("chat", {"comment": "x", "msgId": "1", "uniqueId": "u"}), [rule_big], RuleState(), 1.0)
+        self.assertEqual(d1[0].reason, "invalid_chat_exact")
+        rule_bad = Rule(id="c2", enabled=True, event="chat", action_ref="act", filter=RuleFilter(chat_exact=123))  # type: ignore[arg-type]
+        d2 = evaluate_event(ev("chat", {"comment": "123", "msgId": "2", "uniqueId": "u"}), [rule_bad], RuleState(), 1.0)
+        self.assertEqual(d2[0].reason, "invalid_chat_exact")
+
+    def test_extreme_numeric_filters_rejected(self):
+        cases = [
+            Rule(id="t1", enabled=True, event="like", action_ref="a", filter=RuleFilter(like_threshold=10**9)),
+            Rule(id="t2", enabled=True, event="gift", action_ref="a", filter=RuleFilter(min_count=10**9)),
+            Rule(id="t3", enabled=True, event="like", action_ref="a", filter=RuleFilter(like_threshold="99999999999999999999")),  # type: ignore[arg-type]
+            Rule(id="t4", enabled=True, event="gift", action_ref="a", filter=RuleFilter(min_count=-1)),
+            Rule(id="t5", enabled=True, event="like", action_ref="a", filter=RuleFilter(like_threshold=float("nan"))),  # type: ignore[arg-type]
+        ]
+        reasons = {
+            "t1": "invalid_like_threshold",
+            "t2": "invalid_min_count",
+            "t3": "invalid_like_threshold",
+            "t4": "invalid_min_count",
+            "t5": "invalid_like_threshold",
+        }
+        for rule in cases:
+            with self.subTest(rule_id=rule.id):
+                ev_data = {"msgId": rule.id, "uniqueId": "u"}
+                if rule.event == "like":
+                    ev_data["likeCount"] = 1
+                else:
+                    ev_data["repeatCount"] = 1
+                d = evaluate_event(ev(rule.event, ev_data), [rule], RuleState(), 1.0)
+                self.assertFalse(d[0].fired)
+                self.assertEqual(d[0].reason, reasons[rule.id])
+
+    def test_extreme_cooldown_rejected(self):
+        for cooldown_s in [float("nan"), float("inf"), -0.001, 10**9, "bad"]:
+            with self.subTest(cooldown_s=cooldown_s):
+                rule = Rule(id="cd", enabled=True, event="follow", action_ref="a", cooldown_s=cooldown_s)  # type: ignore[arg-type]
+                d = evaluate_event(ev("follow", {"uniqueId": "u", "msgId": "1"}), [rule], RuleState(), 1.0)
+                self.assertFalse(d[0].fired)
+                self.assertEqual(d[0].reason, "invalid_cooldown_s")
+
+    def test_malformed_event_shapes_ignored_safely(self):
+        rule = Rule(id="r", enabled=True, event="follow", action_ref="act")
+        bad_events = [
+            LiveEvent(event="follow", data=[], raw={}),  # type: ignore[arg-type]
+            LiveEvent(event="follow", data="x", raw={}),  # type: ignore[arg-type]
+            LiveEvent(event="follow", data=123, raw={}),  # type: ignore[arg-type]
+        ]
+        for bad in bad_events:
+            with self.subTest(data=type(bad.data).__name__):
+                self.assertEqual(evaluate_event(bad, [rule], RuleState(), 1.0), [])
+
+    def test_malformed_rule_entries_ignored(self):
+        good = Rule(id="ok", enabled=True, event="follow", action_ref="act")
+        rules = [None, 1, "rule", {}, good]  # type: ignore[list-item]
+        d = evaluate_event(ev("follow", {"uniqueId": "u", "msgId": "m"}), rules, RuleState(), 1.0)
+        self.assertEqual(len(d), 1)
+        self.assertTrue(d[0].fired)
+        self.assertEqual(d[0].rule_id, "ok")
+
+    def test_large_count_values_and_negative(self):
+        state = RuleState()
+        rule = Rule(id="g", enabled=True, event="gift", action_ref="act", filter=RuleFilter(min_count=1))
+        d_neg = evaluate_event(ev("gift", {"repeatCount": -5, "msgId": "1"}), [rule], state, 1.0)
+        self.assertEqual(d_neg[0].reason, "min_count_not_met")
+        d_huge = evaluate_event(ev("gift", {"repeatCount": 10**12, "msgId": "2"}), [rule], state, 2.0)
+        self.assertTrue(d_huge[0].fired)
+        self.assertEqual(d_huge[0].payload.get("count"), 10**12)
+
+    def test_like_huge_delta_accumulates_without_crash(self):
+        rule = Rule(id="l", enabled=True, event="like", action_ref="act", filter=RuleFilter(like_threshold=10))
+        state = RuleState()
+        d = evaluate_event(ev("like", {"likeCount": 10**6 + 3, "msgId": "1", "uniqueId": "u"}), [rule], state, 1.0)
+        self.assertTrue(d[0].fired)
+        self.assertEqual(state.like_accumulators["l"], (10**6 + 3) - 10)
+        self.assertEqual(d[0].payload["like_accumulator"], (10**6 + 3) - 10)
+
+    def test_dedupe_with_large_and_weird_values(self):
+        rule = Rule(id="d", enabled=True, event="follow", action_ref="act", dedupe_key=("event", "uniqueId", "msgId"))
+        state = RuleState()
+        big = "u" * 5000
+        e1 = ev("follow", {"uniqueId": big, "msgId": "m\x00"}, raw={"extra": {"nested": [1, 2, 3]}})
+        e2 = ev("follow", {"uniqueId": big, "msgId": "m\x00"}, raw={"extra": "different"})
+        d1 = evaluate_event(e1, [rule], state, 1.0)
+        d2 = evaluate_event(e2, [rule], state, 2.0)
+        self.assertTrue(d1[0].fired)
+        self.assertEqual(d2[0].reason, "duplicate")
+
+    def test_rule_missing_action_ref_or_event_does_not_crash(self):
+        # Dataclass allows odd values; engine should not crash, just not fire.
+        bad1 = Rule(id="b1", enabled=True, event="follow", action_ref="")  # empty ref not executable by actions, but engine emits decision
+        d1 = evaluate_event(ev("follow", {"uniqueId": "u", "msgId": "1"}), [bad1], RuleState(), 1.0)
+        self.assertEqual(len(d1), 1)
+        self.assertTrue(d1[0].fired)
+        self.assertEqual(d1[0].action_ref, "")
+
+        bad2 = Rule(id="b2", enabled=True, event="", action_ref="act")
+        d2 = evaluate_event(ev("follow", {"uniqueId": "u", "msgId": "2"}), [bad2], RuleState(), 1.0)
+        self.assertEqual(d2, [])

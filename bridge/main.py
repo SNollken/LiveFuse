@@ -35,12 +35,7 @@ def _field(data: object, name: str) -> object | None:
 
 
 def _stop_ws(ws: TikFinityWS) -> None:
-    stop = getattr(ws, "stop", None)
-    if callable(stop):
-        stop()
-    elif hasattr(ws, "_stop"):
-        # ponytail: fallback until TikFinityWS exposes public stop().
-        ws._stop = True
+    ws.stop()
 
 
 def main(argv: list[str] | None = None) -> int:
